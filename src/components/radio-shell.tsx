@@ -4,6 +4,8 @@ import type { Dispatch, MutableRefObject, PointerEvent, RefObject, SetStateActio
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./radio-shell.module.css";
 import { GitPanel } from "./git-panel";
+import { VoiceCompanion } from "../lib/voice-companion";
+import type { CompanionLogEntry, CompanionState } from "../lib/voice-companion";
 
 const DEFAULT_SESSION_IDS = ["cmd-1", "cmd-2", "cursor", "codex"];
 const LAUNCHER_TARGETS = ["cmd", "powershell", "cursor", "codex"] as const;
@@ -14,6 +16,7 @@ const SPEAK_RESULTS_STORAGE_KEY = "siylo-radio-speak-results";
 const FONT_SIZE_STORAGE_KEY = "siylo-radio-terminal-font";
 const FIT_WIDTH_STORAGE_KEY = "siylo-radio-fit-width";
 const MIC_ENABLED_STORAGE_KEY = "siylo-radio-mic-enabled";
+const HANDS_FREE_STORAGE_KEY = "siylo-radio-hands-free";
 const RADIO_API_BASE = process.env.NEXT_PUBLIC_RADIO_API_BASE?.replace(/\/$/, "") ?? "";
 const HOLD_TO_RECORD_DELAY_MS = 1000;
 const SESSION_POLL_INTERVAL_MS = 650;
@@ -154,6 +157,16 @@ export function RadioShell() {
   const [micEnabled, setMicEnabled] = useState(false);
   const [micMessage, setMicMessage] = useState("");
   const micEnabledRef = useRef(false);
+  // Hands-free: the volume key starts and ends a spoken conversation with the
+  // voice companion instead of push-to-talk.
+  const [handsFree, setHandsFree] = useState(false);
+  const handsFreeRef = useRef(false);
+  const [companionState, setCompanionState] = useState<CompanionState>("idle");
+  const [companionLine, setCompanionLine] = useState<CompanionLogEntry | null>(null);
+  const [companionError, setCompanionError] = useState("");
+  const companionRef = useRef<VoiceCompanion | null>(null);
+  const companionActiveRef = useRef(false);
+  const toggleCompanionRef = useRef<() => Promise<void>>(async () => {});
   const [isInspectorMenuOpen, setIsInspectorMenuOpen] = useState(false);
   const [isGitPanelOpen, setIsGitPanelOpen] = useState(false);
   const [isConfirmingKill, setIsConfirmingKill] = useState(false);
@@ -563,6 +576,23 @@ export function RadioShell() {
       micEnabledRef.current = true;
       setMicEnabled(true);
     }
+
+    if (window.localStorage.getItem(HANDS_FREE_STORAGE_KEY) === "1") {
+      handsFreeRef.current = true;
+      setHandsFree(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+    window.localStorage.setItem(HANDS_FREE_STORAGE_KEY, handsFree ? "1" : "0");
+  }, [handsFree]);
+
+  useEffect(() => {
+    return () => {
+      companionRef.current?.stop();
+      companionRef.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -940,7 +970,7 @@ export function RadioShell() {
     const isPendingSpeech = pendingInspectorSpeechSessionRef.current === inspectorSessionId;
     wasInspectorBusyRef.current = isNowBusy;
 
-    if (isNowBusy || (!wasBusy && !isPendingSpeech) || !speakResultsRef.current) {
+    if (isNowBusy || (!wasBusy && !isPendingSpeech) || !speakResultsRef.current || companionActiveRef.current) {
       return;
     }
 
@@ -1057,6 +1087,13 @@ export function RadioShell() {
     }
 
     function handleNativeVolumeAction(action: "volume-up" | "volume-up-start" | "volume-up-stop" | "volume-down") {
+      // In hands-free mode every volume-up press starts or ends the conversation.
+      // (The native app alternates start/stop per press, so treat each as a toggle.)
+      if (handsFreeRef.current && action !== "volume-down") {
+        void toggleCompanionRef.current();
+        return;
+      }
+
       if (action === "volume-up-start") {
         startNativeHold();
         return;
@@ -1810,6 +1847,84 @@ export function RadioShell() {
     }
   }
 
+  async function startCompanion() {
+    if (companionRef.current?.isActive) {
+      return;
+    }
+
+    if (recorderRef.current?.state === "recording") {
+      recorderRef.current.stop();
+    }
+    stopTerminalSpeechPlayback(speechAudioRef, speechGainNodeRef, setIsSpeakingOutput);
+    setCompanionError("");
+    setCompanionLine(null);
+
+    let apiBase = voiceApiBaseRef.current;
+    if (!apiBase) {
+      const health = await probeVoiceBackend();
+      apiBase = health?.baseUrl || "";
+      if (apiBase) {
+        voiceApiBaseRef.current = apiBase;
+        setVoiceApiBase(apiBase);
+      }
+    }
+
+    if (!apiBase) {
+      setCompanionState("error");
+      setCompanionError("Can't reach your PC right now.");
+      return;
+    }
+
+    const companion = new VoiceCompanion({
+      apiBase,
+      getFocusedSessionId: () => inspectorSessionIdRef.current || activeSessionIdRef.current || "",
+      onFocusSession: (sessionId) => {
+        setCurrentSessionId(sessionId);
+        activeSessionIdRef.current = sessionId;
+        if (inspectorSessionIdRef.current) {
+          openInspector(sessionId);
+        }
+      },
+      onStateChange: (state, detail) => {
+        companionActiveRef.current = state !== "idle" && state !== "error";
+        setCompanionState(state);
+        if (state === "error") {
+          setCompanionError(detail || "Voice conversation failed.");
+        }
+        if (state === "idle" || state === "error") {
+          if (companionRef.current === companion) {
+            companionRef.current = null;
+          }
+        }
+      },
+      onLog: (entry) => setCompanionLine(entry)
+    });
+
+    companionRef.current = companion;
+    companionActiveRef.current = true;
+    await companion.start().catch(() => {
+      // Surfaced through onStateChange("error").
+    });
+  }
+
+  function stopCompanion() {
+    const companion = companionRef.current;
+    companionRef.current = null;
+    companionActiveRef.current = false;
+    companion?.stop();
+    setCompanionState("idle");
+  }
+
+  async function toggleCompanion() {
+    if (companionRef.current?.isActive) {
+      stopCompanion();
+      return;
+    }
+    await startCompanion();
+  }
+
+  toggleCompanionRef.current = toggleCompanion;
+
   async function uploadRecording(audioBlob: Blob, sessionId: string, transcript?: string) {
     setStatus("processing");
     const currentInspectorSessionId = inspectorSessionIdRef.current;
@@ -2325,6 +2440,26 @@ export function RadioShell() {
         {pushState === "off" || pushState === "needs-install" ? <span className={styles.settingsDot} aria-hidden="true" /> : null}
       </button>
 
+      {handsFree && (companionState === "idle" || companionState === "error") ? (
+        <button
+          type="button"
+          data-no-hold="true"
+          className={styles.talkButton}
+          aria-label="Start a hands-free conversation"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            void startCompanion();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+          </svg>
+          Talk
+        </button>
+      ) : null}
+
       {connectionState !== "online" ? (
         <div
           data-no-hold="true"
@@ -2812,6 +2947,37 @@ export function RadioShell() {
             <div className={styles.settingsSection}>
               <p className={styles.settingsSectionTitle}>Microphone</p>
               <label className={styles.menuRow}>
+                <span>Hands-free conversation</span>
+                <input
+                  type="checkbox"
+                  className={styles.switch}
+                  checked={handsFree}
+                  onChange={(event) => {
+                    const enabled = event.currentTarget.checked;
+                    setHandsFree(enabled);
+                    if (!enabled) {
+                      stopCompanion();
+                    }
+                  }}
+                />
+              </label>
+              <p className={styles.settingsHelp}>
+                Volume up starts a back-and-forth conversation with Siylo: it passes work to your agents, checks on
+                them, and tells you when they finish or need you. Press volume up again (or say bye) to hang up.
+              </p>
+              {handsFree ? (
+                <button
+                  type="button"
+                  className={styles.settingsPrimary}
+                  onClick={() => {
+                    setIsSettingsOpen(false);
+                    void toggleCompanion();
+                  }}
+                >
+                  {companionState === "idle" || companionState === "error" ? "Start conversation" : "End conversation"}
+                </button>
+              ) : null}
+              <label className={styles.menuRow}>
                 <span>Voice input (hold to talk)</span>
                 <input
                   type="checkbox"
@@ -2892,6 +3058,42 @@ export function RadioShell() {
               </label>
             </div>
           </section>
+        </div>
+      ) : null}
+
+      {companionState !== "idle" ? (
+        <div
+          data-no-hold="true"
+          className={`${styles.companionBar} ${styles[`companion_${companionState}`] || ""}`}
+          aria-live="polite"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <span className={styles.companionOrb} aria-hidden="true" />
+          <div className={styles.companionText}>
+            <strong>{describeCompanionState(companionState)}</strong>
+            <span>
+              {companionState === "error"
+                ? companionError
+                : companionLine
+                  ? `${companionLine.role === "user" ? "You: " : ""}${companionLine.text}`
+                  : "Talk normally. Press volume up or End to hang up."}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={styles.companionEnd}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (companionState === "error") {
+                setCompanionState("idle");
+                setCompanionError("");
+              } else {
+                stopCompanion();
+              }
+            }}
+          >
+            {companionState === "error" ? "Dismiss" : "End"}
+          </button>
         </div>
       ) : null}
 
@@ -3657,6 +3859,23 @@ function getFileExtension(mimeType: string) {
   }
 
   return "webm";
+}
+
+function describeCompanionState(state: CompanionState) {
+  switch (state) {
+    case "connecting":
+      return "Connecting…";
+    case "listening":
+      return "Listening";
+    case "thinking":
+      return "Thinking…";
+    case "speaking":
+      return "Siylo";
+    case "error":
+      return "Hands-free voice stopped";
+    default:
+      return "";
+  }
 }
 
 async function probeVoiceBackend() {

@@ -103,6 +103,7 @@ function getTranscriptionProviderName() {
 }
 
 module.exports = {
+  getOpenAiApiKey,
   getTranscriptionProviderName,
   transcribeAudio
 };

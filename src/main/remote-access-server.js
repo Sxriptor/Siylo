@@ -169,6 +169,7 @@ async function handleRemoteAccessRequest(request, response) {
     requestUrl.pathname === "/health" ||
     requestUrl.pathname === "/tts" ||
     requestUrl.pathname === "/voice" ||
+    requestUrl.pathname === "/realtime/call" ||
     requestUrl.pathname.startsWith("/desktop/") ||
     requestUrl.pathname.startsWith("/push/") ||
     requestUrl.pathname.startsWith("/sessions/")

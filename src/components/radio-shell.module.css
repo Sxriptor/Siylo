@@ -1402,3 +1402,125 @@
     animation: none;
   }
 }
+
+/* ---------- Hands-free voice companion ---------- */
+
+.companionBar {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(94vw, 440px);
+  padding: 10px 10px 10px 14px;
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  border-radius: 20px;
+  background: rgba(13, 20, 32, 0.97);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(18px);
+  transform: translateX(-50%);
+  animation: toastIn 180ms ease-out;
+}
+
+.companionOrb {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #5eead4;
+  box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.6);
+}
+
+.companion_connecting .companionOrb,
+.companion_thinking .companionOrb {
+  background: #a5b4fc;
+  animation: companionPulse 1.2s ease-in-out infinite;
+}
+
+.companion_listening .companionOrb {
+  animation: companionPulse 2.4s ease-in-out infinite;
+}
+
+.companion_speaking .companionOrb {
+  background: #fbbf24;
+  animation: companionPulse 0.7s ease-in-out infinite;
+}
+
+.companion_error {
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.companion_error .companionOrb {
+  background: #f87171;
+}
+
+@keyframes companionPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(94, 234, 212, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(94, 234, 212, 0);
+  }
+}
+
+.companionText {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.companionText strong {
+  font-size: 0.9rem;
+}
+
+.companionText span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-dim);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.companionEnd {
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.talkButton {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  right: calc(max(14px, env(safe-area-inset-right)) + 54px);
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 44px;
+  padding: 0 16px 0 13px;
+  border: 1px solid rgba(94, 234, 212, 0.5);
+  border-radius: 999px;
+  background: rgba(8, 12, 20, 0.86);
+  color: #5eead4;
+  font-weight: 800;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(16px);
+}
+
+.talkButton svg {
+  width: 19px;
+  height: 19px;
+}

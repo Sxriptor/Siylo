@@ -33,6 +33,7 @@ const {
   moveDesktopPointer
 } = require("./desktop-control-service");
 const { synthesizeSpeech } = require("./speech-service");
+const { buildSessionDigest, createRealtimeCall } = require("./voice-companion");
 
 let voiceServer = null;
 let detachPushListener = null;
@@ -235,14 +236,31 @@ async function handleRequest(request, response) {
     return;
   }
 
+  if (request.method === "POST" && requestUrl.pathname === "/realtime/call") {
+    const offerSdp = (await readRequestBody(request, 256 * 1024)).toString("utf8");
+    try {
+      const answerSdp = await createRealtimeCall(offerSdp);
+      appendLog("info", "Hands-free voice conversation started.");
+      response.writeHead(200, { "Content-Type": "application/sdp" });
+      response.end(answerSdp);
+    } catch (error) {
+      appendLog("warn", `Hands-free voice failed to start: ${formatError(error)}`);
+      sendJson(response, error?.statusCode || 500, { error: formatError(error), status: "error" });
+    }
+    return;
+  }
+
   if (requestUrl.pathname.startsWith("/push/")) {
     await handlePushRequest(request, response, requestUrl);
     return;
   }
 
   if (request.method === "GET" && requestUrl.pathname === "/sessions/status") {
-    const visible = requestUrl.searchParams.get("visible") === "1";
-    noteClientVisibility(visible, requestUrl.searchParams.get("viewing") || "");
+    // The voice companion polls as an observer; it shouldn't change what counts as "on screen".
+    if (requestUrl.searchParams.get("observer") !== "1") {
+      const visible = requestUrl.searchParams.get("visible") === "1";
+      noteClientVisibility(visible, requestUrl.searchParams.get("viewing") || "");
+    }
     const events = getSessionEvents(requestUrl.searchParams.get("since") || 0);
     sendJson(response, 200, {
       status: "ok",
@@ -266,7 +284,7 @@ async function handleRequest(request, response) {
     return;
   }
 
-  const sessionRouteMatch = requestUrl.pathname.match(/^\/sessions\/([^/]+)\/(output|input|resize|kill)$/i);
+  const sessionRouteMatch = requestUrl.pathname.match(/^\/sessions\/([^/]+)\/(output|digest|input|resize|kill)$/i);
   if (sessionRouteMatch) {
     const sessionId = decodeURIComponent(sessionRouteMatch[1] || "").trim().toLowerCase();
     const routeType = (sessionRouteMatch[2] || "").toLowerCase();
@@ -283,6 +301,16 @@ async function handleRequest(request, response) {
       noteClientVisibility(requestUrl.searchParams.get("visible") !== "0", sessionId);
       const knownVersion = requestUrl.searchParams.get("v");
       sendJson(response, 200, resolveSessionOutputPayload(sessionId, knownVersion));
+      return;
+    }
+
+    if (routeType === "digest" && request.method === "GET") {
+      const digest = buildSessionDigest(sessionId);
+      if (!digest) {
+        sendJson(response, 404, { error: `No terminal session named ${sessionId}.`, status: "error" });
+        return;
+      }
+      sendJson(response, 200, { status: "ok", ...digest });
       return;
     }
 
